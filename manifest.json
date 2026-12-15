@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "X Feed Search",
   "version": "1.1.0",
-  "description": "Adds a 'Search in feed' feature to X which lets you search your timeline with a Pause/Resume function.",
+  "description": "Search the X feed you're on (home, profiles, bookmarks, follower lists…): scrolls until it finds a match, with Pause/Resume.",
   "permissions": ["storage", "activeTab"],
   "content_scripts": [
     {
