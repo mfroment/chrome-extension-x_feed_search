@@ -24,7 +24,11 @@
   let searchQuery = '';
   let paused = false;
   let timerID = null;
-  let resumeFromElement = null;
+  // Items already checked in the current search run: keys (permalinks) for posts and
+  // people, elements for the rare item without one. Checking by identity rather than by
+  // scroll position means nothing is skipped when X virtualizes items out of the DOM.
+  let checkedKeys = new Set();
+  let checkedElements = new WeakSet();
   let debounceTimeout = null;
 
   // Search bar control (the magnifier icon doubles as Search / Pause / Resume)
@@ -371,8 +375,25 @@
   // 8. Start periodic tweet searching.
   function startSearching() {
     stopTimer();
-    resumeFromElement = getFocusedTweet();
+    // Start below the item in the middle of the screen: mark it and everything above as checked
+    checkedKeys = new Set();
+    checkedElements = new WeakSet();
+    const startItem = getFocusedTweet();
+    if (startItem) {
+      for (const item of getFeedItems()) {
+        markChecked(item);
+        if (item === startItem) break;
+      }
+    }
     timerID = setInterval(performSearch, SEARCH_INTERVAL_MS);
+  }
+
+  // Returns true if the item was already checked in this run, otherwise marks it
+  function markChecked(item) {
+    const key = getTweetPermalink(item);
+    if (key ? checkedKeys.has(key) : checkedElements.has(item)) return true;
+    if (key) checkedKeys.add(key); else checkedElements.add(item);
+    return false;
   }
 
   function getFocusedTweet() {
@@ -388,17 +409,13 @@
     return candidate;
   }
 
-  // 9. Perform the tweet search.
+  // 9. Perform the tweet search: check every not-yet-checked item currently in the DOM.
   function performSearch() {
     const needle = foldForSearch(searchQuery);
-    let startProcessing = !resumeFromElement;
+    const items = getFeedItems();
 
-    for (const tweet of getFeedItems()) {
-      if (!startProcessing) {
-        startProcessing = tweet.isSameNode(resumeFromElement);
-        continue;
-      }
-
+    for (const tweet of items) {
+      if (markChecked(tweet)) continue;
       if (foldForSearch(tweet.innerText || '').includes(needle)) {
         stopTimer();
         paused = false;
@@ -409,10 +426,12 @@
       }
     }
 
-    window.scrollBy(0, window.innerHeight * 2);
-    setTimeout(() => {
-      resumeFromElement = getFocusedTweet();
-    }, 100);
+    // No match: bring the last rendered item to the top of the screen, so X renders the
+    // next ones. Everything X adds from here comes after items we've already checked.
+    // (At least half a screen, so loading more at the end of the feed is still triggered.)
+    const last = items[items.length - 1];
+    const lastTop = last ? last.getBoundingClientRect().top : 0;
+    window.scrollBy(0, Math.max(lastTop, window.innerHeight / 2));
   }
 
   // Accent-, case- and width-insensitive matching: "José" / "JOSE" / "Ｊｏｓｅ" all match "jose".
