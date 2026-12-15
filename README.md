@@ -32,7 +32,7 @@ After you change the code, click the reload button on the extension's card in `c
 |---|---|
 | Home timeline | `/home` |
 | Bookmarks, including folders | `/i/bookmarks`, `/i/bookmarks/<folder>` |
-| History | `/i/history` |
+| History and its tabs | `/i/history`, `/i/history/likes` |
 | Notifications | `/notifications`, `/notifications/mentions`, `/notifications/verified` |
 | Trending topics | `/i/trending/<id>` |
 | Any profile and its tabs | `/<handle>`, `/<handle>/with_replies`, `/media`, `/likes`, `/highlights`, `/articles` |

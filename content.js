@@ -1,8 +1,8 @@
 (function () {
   const SEARCH_INTERVAL_MS = 1000;
-  const ALLOWED_PATHS = ['/home', '/i/history', '/notifications', '/notifications/mentions', '/notifications/verified'];
-  // Prefix-based paths, e.g. /i/trending/123 or bookmark folders /i/bookmarks/123
-  const ALLOWED_PREFIXES = ['/i/trending', '/i/bookmarks'];
+  const ALLOWED_PATHS = ['/home', '/notifications', '/notifications/mentions', '/notifications/verified'];
+  // Prefix-based paths, e.g. /i/trending/123, bookmark folders /i/bookmarks/123, /i/history/likes
+  const ALLOWED_PREFIXES = ['/i/trending', '/i/bookmarks', '/i/history'];
   // Searchable items: posts, and people (followers / following lists)
   const ITEM_SELECTOR = '[data-testid="tweet"], [data-testid="UserCell"]';
   // /handle, /handle/with_replies, /handle/media, ... (handles: 1-15 chars of [A-Za-z0-9_])
