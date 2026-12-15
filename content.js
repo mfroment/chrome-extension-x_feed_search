@@ -1,13 +1,33 @@
 (function () {
   const SEARCH_INTERVAL_MS = 1000;
   const RELOAD_TIMEOUT_MS = 60000;
-  const ALLOWED_PATHS = ['/home', '/i/bookmarks', '/notifications', '/notifications/mentions', '/notifications/verified'];
-  const ALLOWED_PREFIXES = ['/i/trending'];
+  const ALLOWED_PATHS = ['/home', '/i/history', '/notifications', '/notifications/mentions', '/notifications/verified'];
+  // Prefix-based paths, e.g. /i/trending/123 or bookmark folders /i/bookmarks/123
+  const ALLOWED_PREFIXES = ['/i/trending', '/i/bookmarks'];
+  // Searchable items: posts, and people (followers / following lists)
+  const ITEM_SELECTOR = '[data-testid="tweet"], [data-testid="UserCell"]';
+  // /handle, /handle/with_replies, /handle/media, ... (handles: 1-15 chars of [A-Za-z0-9_])
+  const PROFILE_PATH_RE = /^\/([A-Za-z0-9_]{1,15})(?:\/(with_replies|highlights|articles|media|likes|superfollows|verified_followers|followers|following|followers_you_follow))?$/;
+  // Top-level X routes that look like a handle but are not profiles
+  const RESERVED_TOP_LEVEL_PATHS = new Set([
+    'home', 'explore', 'notifications', 'messages', 'i', 'settings', 'search', 'compose',
+    'login', 'logout', 'signup', 'tos', 'privacy', 'jobs', 'bookmarks', 'lists', 'communities',
+    'premium', 'premium_sign_up', 'verified', 'account', 'hashtag', 'intent', 'share', 'download',
+    'grok', 'jf', 'about', 'help', 'flow', 'oauth', 'following', 'followers', 'topics', 'spaces',
+  ]);
   let searchQuery = '';
   let paused = false;
   let timerID = null;
   let resumeFromElement = null;
   let debounceTimeout = null;
+
+  // Search bar control (the magnifier icon doubles as Search / Pause / Resume)
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const FALLBACK_SEARCH_ICON = '<path d="M10.25 3.75c-3.59 0-6.5 2.91-6.5 6.5s2.91 6.5 6.5 6.5c1.795 0 3.419-.726 4.596-1.904 1.178-1.177 1.904-2.801 1.904-4.596 0-3.59-2.91-6.5-6.5-6.5zm-8.5 6.5c0-4.694 3.806-8.5 8.5-8.5s8.5 3.806 8.5 8.5c0 1.986-.682 3.815-1.824 5.262l4.781 4.781-1.414 1.414-4.781-4.781c-1.447 1.142-3.276 1.824-5.262 1.824-4.694 0-8.5-3.806-8.5-8.5z"></path>';
+  const PAUSE_ICON = '<path d="M7 4h3.5v16H7zM13.5 4H17v16h-3.5z"></path>';
+  let searchIconMarkup = null;
+  let feedIcon = null;
+  let feedForm = null;
 
   // Permalink-based tweet numbering:
   // X virtualizes the timeline — only ~15 cellInnerDiv elements exist at once, recycled
@@ -19,8 +39,18 @@
   let tweetNumberMap = new Map(); // permalink → assigned number
   let numberingObserver = null;
 
-  // Extract the main tweet's permalink from its timestamp link
+  // Feed items in the main column (excludes the sidebar's "Who to follow" cells)
+  function getFeedItems() {
+    const root = document.querySelector('[data-testid="primaryColumn"]') || document;
+    return root.querySelectorAll(ITEM_SELECTOR);
+  }
+
+  // Extract a stable key: the post's permalink, or the person's profile link
   function getTweetPermalink(tweet) {
+    if (tweet.getAttribute('data-testid') === 'UserCell') {
+      const profileLink = tweet.querySelector('a[href^="/"]');
+      return profileLink ? 'user:' + profileLink.getAttribute('href') : null;
+    }
     // The main tweet's timestamp is an <a> with href containing /status/ and a <time> child.
     // Quoted tweets use a <div> for the date, so this selector is safe.
     const timeLink = tweet.querySelector('a[href*="/status/"] > time');
@@ -50,7 +80,8 @@
     }
 
     // Target the main tweet's avatar only (first one; quoted tweet avatars come later)
-    const allAvatars = tweet.querySelectorAll('[data-testid="Tweet-User-Avatar"]');
+    // (UserAvatar-Container-* is the avatar in people lists)
+    const allAvatars = tweet.querySelectorAll('[data-testid="Tweet-User-Avatar"], [data-testid^="UserAvatar-Container"]');
     if (allAvatars.length === 0) return;
     const mainAvatar = allAvatars[0];
 
@@ -66,7 +97,7 @@
 
   // Register and stamp all currently visible tweets
   function numberVisibleTweets() {
-    const tweets = document.querySelectorAll('[data-testid="tweet"]');
+    const tweets = getFeedItems();
     for (const tweet of tweets) {
       const num = registerTweet(tweet);
       if (num !== null) stampTweetNumber(tweet, num);
@@ -99,15 +130,20 @@
 
   // 0. Check if the current path is an allowed timeline and return it, or null
   function getBasePath(pathname) {
+    pathname = pathname.replace(/\/+$/, '') || '/';
     if (ALLOWED_PATHS.includes(pathname)) return pathname;
 
     // Check prefix-based paths (e.g. /i/trending/123456)
+    // Each sub-page (trend, bookmark folder) is its own timeline
     const prefixMatch = ALLOWED_PREFIXES.find(p => pathname === p || pathname.startsWith(p + '/'));
-    if (prefixMatch) return prefixMatch;
+    if (prefixMatch) return pathname;
 
-    const title = document.title;
-    const match = title.match(/\(@([^\)]+)\) \/ X$/);
-    if (match && pathname === `/${match[1]}`) return pathname;
+    // Profile pages (yours or anyone's): /handle and its timeline tabs.
+    // Detected from the URL alone, so it works immediately after SPA navigation.
+    const profile = pathname.match(PROFILE_PATH_RE);
+    if (profile && !RESERVED_TOP_LEVEL_PATHS.has(profile[1].toLowerCase())) {
+      return pathname.toLowerCase();
+    }
 
     return null;
   }
@@ -116,19 +152,24 @@
   function insertCustomHeightStyle() {
     const styleEl = document.createElement('style');
     styleEl.innerHTML = `
-      .xfeedsearch-btn {
-        background-color: #1D9BF0;
-        color: #fff;
-        padding: 6px 12px;
-        border: none;
-        border-radius: 9999px;
+      .xfeedsearch-icon {
         cursor: pointer;
-        font-size: 14px;
-        font-weight: bold;
-        outline: none;
+        pointer-events: auto;
+        border-radius: 9999px;
+        transition: color 0.15s, transform 0.15s;
       }
-      .xfeedsearch-btn:hover {
-        background-color: #1A8CD8;
+      .xfeedsearch-icon:hover {
+        color: #1D9BF0;
+        transform: scale(1.15);
+      }
+      form[aria-label="Search in feed"].xfeedsearch-searching {
+        cursor: pointer;
+      }
+      form[aria-label="Search in feed"].xfeedsearch-searching .xfeedsearch-icon {
+        color: #1D9BF0;
+      }
+      form[aria-label="Search in feed"].xfeedsearch-searching input {
+        cursor: pointer;
       }
       .xfeedsearch-tweet-number {
         display: flex;
@@ -154,7 +195,9 @@
       console.log('[XFeedSearch] Current path not eligible. Skipping.');
       return;
     }
-    const nativeSearchForm = document.querySelector('form[aria-label="Search"]');
+    // Use the sidebar search; some pages (e.g. bookmarks) have their own search form in the main column
+    const nativeSearchForm = document.querySelector('[data-testid="sidebarColumn"] form[aria-label="Search"]') ||
+      [...document.querySelectorAll('form[aria-label="Search"]')].find(f => !f.closest('[data-testid="primaryColumn"]'));
     if (nativeSearchForm) {
       insertCustomHeightStyle();
       setTimeout(() => {
@@ -178,22 +221,34 @@
     const clonedForm = nativeSearchForm.cloneNode(true);
     clonedForm.setAttribute('aria-label', 'Search in feed');
 
-    const clonedInput = clonedForm.querySelector('input[aria-label="Search query"]');
+    const clonedInput = clonedForm.querySelector('input[aria-label="Search query"]') ||
+                        clonedForm.querySelector('input[type="text"], input[type="search"], input:not([type])');
     if (clonedInput) {
       clonedInput.setAttribute('aria-label', 'Search in feed query');
       clonedInput.setAttribute('placeholder', 'Search in feed');
-      clonedInput.value = '';
+      clonedInput.value = paused ? searchQuery : ''; // keep a paused query if the bar is rebuilt
     }
 
-    let clonedButton = clonedForm.querySelector('button');
-    if (!clonedButton) {
-      clonedButton = document.createElement('button');
-      clonedButton.type = 'button';
-      clonedForm.appendChild(clonedButton);
+    // Drop any cloned buttons (e.g. X's "clear" button): the magnifier icon is our control.
+    clonedForm.querySelectorAll('button').forEach(b => b.remove());
+
+    // The magnifier icon becomes the Search / Pause / Resume control.
+    let icon = clonedForm.querySelector('svg');
+    if (!icon) {
+      icon = document.createElementNS(SVG_NS, 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.style.width = '18px';
+      icon.style.height = '18px';
+      icon.style.fill = 'currentColor';
+      clonedForm.insertAdjacentElement('afterbegin', icon);
     }
-    clonedButton.textContent = 'Search';
-    clonedButton.setAttribute('aria-label', 'Search in feed');
-    clonedButton.classList.add('xfeedsearch-btn');
+    icon.classList.add('xfeedsearch-icon');
+    icon.setAttribute('role', 'button');
+    icon.setAttribute('aria-label', 'Search in feed');
+    if (!searchIconMarkup) searchIconMarkup = icon.innerHTML || FALLBACK_SEARCH_ICON;
+    feedIcon = icon;
+    feedForm = clonedForm;
+    updateControlState();
 
     removeProblematicClassesRecursively(clonedForm, ['xcajam', '1867qdf']);
     clonedForm.style.position = 'static';
@@ -218,7 +273,7 @@
         }
       }
 
-      const extraHeight = wrapper.offsetHeight || 60;
+      const extraHeight = (wrapper.offsetHeight || 52) + (parseFloat(wrapper.style.marginTop) || 0);
 
       const expandElement = (el) => {
         const current = el.getBoundingClientRect().height ||
@@ -239,11 +294,49 @@
     }
 
     // 5. Add event listeners.
+    // - Enter in the input starts/resumes the search, or pauses it while searching.
+    // - Clicking the magnifier starts/resumes the search.
+    // - While searching, clicking anywhere on the search bar pauses it.
     clonedForm.addEventListener('submit', e => e.preventDefault());
-    clonedButton.addEventListener('click', e => {
+    // Capture phase on the form so nothing inside it can swallow the key first.
+    clonedForm.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      // Ignore the Enter that confirms IME (e.g. Japanese) input.
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
       e.stopPropagation();
-      handleSearch(clonedInput, clonedButton);
-    });
+      handleSearch(clonedInput); // starts/resumes when idle or paused, pauses while searching
+    }, true);
+    clonedForm.addEventListener('click', e => {
+      if (timerID) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleSearch(clonedInput);
+        if (clonedInput) clonedInput.focus();
+      } else if (icon.contains(e.target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleSearch(clonedInput);
+      }
+    }, true);
+  }
+
+  // Icon for each state: magnifier when idle/paused, pause bars while searching.
+  function updateControlState() {
+    if (!feedIcon || !feedForm) return;
+    const searching = !!timerID;
+    feedForm.classList.toggle('xfeedsearch-searching', searching);
+    feedIcon.innerHTML = searching ? PAUSE_ICON : searchIconMarkup;
+    const label = searching ? 'Pause search (click anywhere on the bar)'
+                : paused ? 'Resume search'
+                : 'Search in feed';
+    feedIcon.setAttribute('aria-label', label);
+    let title = feedIcon.querySelector('title');
+    if (!title) {
+      title = document.createElementNS(SVG_NS, 'title');
+      feedIcon.prepend(title);
+    }
+    title.textContent = label;
   }
 
   // 6. Recursively remove classes that impose fixed/absolute positioning.
@@ -262,27 +355,35 @@
     }
   }
 
-  // 7. Toggle search logic (start, pause, resume) upon button click.
-  function handleSearch(input, button) {
-    if (!paused && !timerID) {
-      searchQuery = input.value.trim();
-      if (!searchQuery) {
-        alert('Please enter a search term.');
-        return;
-      }
-      updateButtonLabel(button, 'Pause')
-      startSearching();
-    } else if (timerID) {
+  // 7. Toggle search logic (start, pause, resume).
+  function handleSearch(input) {
+    if (timerID) {
       clearInterval(timerID);
       timerID = null;
-      updateButtonLabel(button, 'Resume')
       paused = true;
     } else {
-      searchQuery = input.value.trim();
-      updateButtonLabel(button, 'Pause')
+      const query = input ? input.value.trim() : '';
+      if (!query) {
+        if (input) input.focus();
+        return;
+      }
+      searchQuery = query;
       paused = false;
       startSearching();
     }
+    updateControlState();
+  }
+
+  // Stop an active search without losing it (e.g. on navigation): it stays paused,
+  // so Enter / the icon resumes it once back on a timeline.
+  function interruptSearch() {
+    if (!timerID) return;
+    clearInterval(timerID);
+    timerID = null;
+    paused = true;
+    resumeFromElement = null;
+    updateControlState();
+    console.log('[XFeedSearch v2] Search paused due to navigation.');
   }
 
   // 8. Start periodic tweet searching.
@@ -295,7 +396,7 @@
   }
 
   function getFocusedTweet() {
-    const tweets = document.querySelectorAll('[data-testid="tweet"]');
+    const tweets = getFeedItems();
     const viewportMid = window.innerHeight / 2;
     let candidate = null;
     tweets.forEach(tweet => {
@@ -309,7 +410,7 @@
 
   // 9. Perform the tweet search.
   function performSearch() {
-    const tweets = document.querySelectorAll('[data-testid="tweet"]');
+    const tweets = getFeedItems();
     let found = false;
     let startProcessing = !resumeFromElement;
 
@@ -321,11 +422,8 @@
         continue;
       }
 
-      const feedButton = document.querySelector('form[aria-label="Search in feed"] button.xfeedsearch-btn');
-      if (feedButton) updateButtonLabel(feedButton, 'Pause');
-
       const textContent = tweet.innerText || '';
-      if (textContent.toLowerCase().includes(searchQuery.toLowerCase())) {
+      if (foldForSearch(textContent).includes(foldForSearch(searchQuery))) {
         tweet.scrollIntoView({ behavior: 'smooth', block: 'center' });
         setTimeout(() => {
           highlightTweet(tweet, searchQuery);
@@ -334,8 +432,8 @@
         clearInterval(timerID);
         timerID = null;
         found = true;
-
-        if (feedButton) updateButtonLabel(feedButton, 'Search');
+        paused = false;
+        updateControlState();
         break;
       }
     }
@@ -348,17 +446,62 @@
     }
   }
 
-  function updateButtonLabel(button, baseLabel) {
-    button.textContent = baseLabel;
+  // Accent-, case- and width-insensitive matching: "José" / "JOSE" / "Ｊｏｓｅ" all match "jose".
+  // NFKD splits accented letters into base + combining mark; only Latin-style combining
+  // marks (U+0300–U+036F) are dropped, so e.g. Japanese dakuten (が ≠ か) are kept.
+  function foldChar(ch) {
+    return ch.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   }
 
+  function foldForSearch(str) {
+    let out = '';
+    for (const ch of str) out += foldChar(ch);
+    return out;
+  }
+
+  // Find a folded needle in the original text; returns [start, end] offsets in the original string.
+  function findFoldedRange(text, needle) {
+    if (!needle) return null;
+    let folded = '';
+    const map = []; // folded index → original index
+    let i = 0;
+    for (const ch of text) {
+      const f = foldChar(ch);
+      for (let k = 0; k < f.length; k++) map.push(i);
+      folded += f;
+      i += ch.length;
+    }
+    map.push(text.length);
+    const idx = folded.indexOf(needle);
+    if (idx === -1) return null;
+    const start = map[idx];
+    const last = map[idx + needle.length - 1];
+    let end = map[idx + needle.length];
+    // Match ended inside a character that folds to several (e.g. "ﬁ" → "fi"): include it whole
+    if (end <= last) end = last + (text.codePointAt(last) > 0xffff ? 2 : 1);
+    return [start, end];
+  }
+
+  // Wrap the first visible-text occurrence of the query in <mark>.
+  // Works on text nodes only, so attributes (e.g. href="/handle") are never touched
+  // and X's own DOM/event handlers stay intact.
   function highlightTweet(tweet, query) {
-    const regex = new RegExp(`(${escapeRegExp(query)})`, 'i');
-    tweet.innerHTML = tweet.innerHTML.replace(regex, '<mark>$1</mark>');
-  }
-
-  function escapeRegExp(str) {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const needle = foldForSearch(query);
+    const walker = document.createTreeWalker(tweet, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = findFoldedRange(node.nodeValue, needle);
+      if (!range) continue;
+      const domRange = document.createRange();
+      domRange.setStart(node, range[0]);
+      domRange.setEnd(node, range[1]);
+      domRange.surroundContents(document.createElement('mark'));
+      return;
+    }
+    // The match spans several elements (e.g. "@" and the handle rendered separately):
+    // outline the whole item instead.
+    tweet.style.outline = '2px solid #1D9BF0';
+    tweet.style.borderRadius = '8px';
+    setTimeout(() => { tweet.style.outline = ''; }, 3000);
   }
 
   // 10. Monitor URL changes due to SPA navigation and re-run insertion logic.
@@ -373,6 +516,7 @@
       if (currentUrl !== lastUrl) {
         lastUrl = currentUrl;
         console.log('[XFeedSearch v2] URL changed via SPA navigation.');
+        interruptSearch();
         if (debounceTimeout) clearTimeout(debounceTimeout);
         debounceTimeout = setTimeout(() => {
           const currentBasePath = getBasePath(location.pathname);
@@ -415,6 +559,7 @@
       if (searchInput && document.activeElement === searchInput) {
         if (searchQuery && !timerID && !paused) {
           startSearching();
+          updateControlState();
         }
       }
     }, RELOAD_TIMEOUT_MS);
