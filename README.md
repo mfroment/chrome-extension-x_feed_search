@@ -1,8 +1,8 @@
-# XFeedSearch Extension
+# X Feed Search Extension
 
 ## Overview
 
-XFeedSearch is a browser extension designed for X (formerly Twitter) that clones the native search form and adds a "Search in feed" feature directly below the native search bar. It enables users to search e.g. the last post that they read within their timeline, then read back to the latest post. The extension also ensures that when navigating away from and back to the timeline, the custom search element is reinserted automatically.
+X Feed Search is a browser extension designed for X (formerly Twitter) that clones the native search form and adds a "Search in feed" feature directly below the native search bar. It enables users to search e.g. the last post that they read within their timeline, then read back to the latest post. The extension also ensures that when navigating away from and back to the timeline, the custom search element is reinserted automatically.
 
 ## Installation
 
